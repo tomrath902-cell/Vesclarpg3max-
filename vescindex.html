@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>VESC Dash G3</title>
+<meta name="claude:search" content="Tacho-Dashboard für einen E-Scooter mit Rundinstrumenten für km/h, Strom, Leistung, Duty, Akku und Temperaturen. Verbindet sich per Bluetooth mit einem VESC, mit Demo-Modus und GPS, dunkles Design fürs Handy.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>
+html,body{margin:0;height:100%;background:#262626;color:#ddd;font-family:Roboto,-apple-system,Helvetica,Arial,sans-serif;overflow:hidden}
+body{display:flex;flex-direction:column;height:100dvh;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);box-sizing:border-box}
+nav{display:flex;background:#4a4a4a}
+nav button{flex:1;background:none;border:0;border-bottom:3px solid transparent;color:#fff;font:500 16px inherit;padding:15px 0}
+nav button.on{color:#1ea7e0;border-color:#1ea7e0}
+main{flex:1;min-height:0;position:relative}
+svg{width:100%;height:100%;display:block}
+section{position:absolute;inset:0;background:#262626;padding:20px;overflow:auto}
+section button{display:block;width:100%;margin:0 0 12px;padding:16px;border:0;border-radius:8px;background:#4a4a4a;color:#fff;font:500 16px inherit}
+section p{line-height:1.45;color:#aaa;font-size:14px}
+[hidden]{display:none!important}
+footer{display:flex;background:#4a4a4a;min-height:56px}
+footer button{width:70px;background:none;border:0;color:#fff;font:700 18px inherit}
+#status{flex:1;display:flex;align-items:center;justify-content:center;text-align:center;border:solid #777;border-width:0 1px;font-size:14px;padding:4px}
+</style>
+</head>
+<body>
+<nav><button data-t="start">START</button><button data-t="rt" class="on">RT DATA</button><button data-t="prof">PROFILES</button></nav>
+<main>
+<svg id="dash" viewBox="30 300 1125 2060"></svg>
+<section id="start" hidden>
+<button id="bBle" style="background:#1785b5">Mit VESC verbinden (Bluetooth)</button>
+<button id="bGps">GPS-Tacho starten</button>
+<button id="bDemo">Demo an / aus</button>
+<button id="bStop">Stopp</button>
+<button id="bReset">Trip zurücksetzen</button>
+<p>Bluetooth liest alle Werte direkt aus einem VESC-Controller. Auf dem iPhone die Seite im Browser „Bluefy“ öffnen, Safari kann kein Web Bluetooth. Die originale Ninebot-Elektronik spricht ein anderes Protokoll und wird nicht unterstützt. GPS liefert nur km/h und Strecke.</p>
+</section>
+<section id="prof" hidden>
+<p>Tacho-Skala</p>
+<button data-max="30">0–30 km/h</button><button data-max="60">0–60 km/h</button><button data-max="90">0–90 km/h</button>
+</section>
+</main>
+<div id="fault" hidden style="background:#b3261e;color:#fff;text-align:center;padding:4px;font-size:14px"></div>
+<footer><button id="gear" aria-label="Einstellungen">⚙</button><div id="status">Not connected</div><button id="full" aria-label="Vollbild">⛶</button></footer>
+<script>
+const $=id=>document.getElementById(id), S=$('dash'), NS='http://www.w3.org/2000/svg';
+function el(tag,a,txt,p=S){const e=document.createElementNS(NS,tag);for(const k in a)e.setAttribute(k,a[k]);if(txt!=null)e.textContent=txt;p.appendChild(e);return e}
+const pt=(cx,cy,r,d)=>[cx+r*Math.sin(d*Math.PI/180),cy-r*Math.cos(d*Math.PI/180)];
+function text(x,y,t,size,fill='#ddd',p=S){return el('text',{x,y,'font-size':size,fill,'text-anchor':'middle','dominant-baseline':'central'},t,p)}
+// a0/a1: Winkel (Grad im Uhrzeigersinn ab oben) für min/max
+function gauge({cx,cy,r,min,max,a0,a1,step,minor,color='#3fb6e8',fmt=v=>v}){
+  const g=el('g',{}),ang=v=>a0+(v-min)/(max-min)*(a1-a0),big=r>300;
+  el('circle',{cx,cy,r,fill:'#2b2b2b',stroke:'#4d4d4d','stroke-width':big?16:8},null,g);
+  const n=Math.round((max-min)/minor);
+  for(let i=0;i<=n;i++){const v=min+i*minor,major=Math.abs(v/step-Math.round(v/step))<1e-6;
+    const [x1,y1]=pt(cx,cy,r-(big?22:12),ang(v)),[x2,y2]=pt(cx,cy,r-(big?(major?66:52):(major?36:28)),ang(v));
+    el('line',{x1,y1,x2,y2,stroke:'#8a8a8a','stroke-width':big?5:3},null,g);
+    if(major){const [x,y]=pt(cx,cy,r-(big?135:65),ang(v));text(x,y,fmt(v),big?50:27,v===0?'#eee':'#8c8c8c',g)}}
+  const needle=el('path',{d:`M${cx-13} ${cy-r+12}L${cx+13} ${cy-r+12}L${cx} ${cy-r+(big?90:62)}Z`,fill:color},null,g);
+  const set=v=>needle.setAttribute('transform',`rotate(${ang(Math.max(min,Math.min(max,v)))} ${cx} ${cy})`);
+  set(0);return {set,g}
+}
+let D={},speedMax=60;
+function build(){
+  S.textContent='';D={};
+  const val=(k,x,y,size,init='0')=>D[k]=text(x,y,init,size);
+  D.cur=gauge({cx:272,cy:600,r:226,min:-60,max:60,a0:-210,a1:20,step:10,minor:2,color:'#d8cf6a'});
+  text(271,542,'CURRENT',29);val('curT',272,601,72);text(272,657,'A',27);
+  D.dut=gauge({cx:896,cy:600,r:226,min:-100,max:100,a0:210,a1:-15,step:25,minor:5,color:'#9a5ad6'});
+  text(896,542,'DUTY',29);val('dutT',896,601,72);text(896,657,'%',27);
+  D.pow=gauge({cx:583,cy:552,r:238,min:-10,max:10,a0:-140,a1:140,step:2,minor:.5,fmt:v=>v+'k'});
+  text(583,491,'POWER',30);val('powT',583,553,74);text(584,614,'W',29);
+  D.spd=gauge({cx:459,cy:1265,r:412,min:0,max:speedMax,a0:135,a1:405,step:speedMax/6,minor:speedMax/30});
+  text(457,1161,'SPEED',52);val('spdT',457,1265,130);text(459,1370,'KM/H',52);
+  text(940,928,'G3',84,'#777').setAttribute('font-style','italic');
+  D.bat=gauge({cx:900,cy:1265,r:226,min:0,max:100,a0:135,a1:405,step:10,minor:2,color:'#e0342f'});
+  text(898,1208,'BATTERY',27);val('rng',898,1264,86,'∞');text(1037,1265,'KM RANGE',25);val('batT',900,1335,40,'0%');
+  el('path',{d:'M805 1612h75M1015 1612h80',stroke:'#888','stroke-width':6});text(947,1612,'0%',40);
+  D.esc=gauge({cx:272,cy:1932,r:226,min:0,max:100,a0:165,a1:390,step:20,minor:5});
+  text(272,1842,'TEMP',27);text(272,1875,'ESC',27);val('escT',272,1935,72);text(272,1990,'°C',27);
+  D.mot=gauge({cx:896,cy:1932,r:226,min:0,max:100,a0:195,a1:-30,step:20,minor:5});
+  text(896,1842,'TEMP',27);text(896,1875,'MOTOR',27);val('motT',896,1935,72);text(896,1990,'°C',27);
+  D.con=gauge({cx:583,cy:1978,r:238,min:-50,max:50,a0:-127,a1:127,step:10,minor:2});
+  text(584,1917,'CONSUMP.',30);val('conT',583,1978,72);text(583,2040,'WH/KM',30);val('avgT',583,2102,70);text(583,2163,'AVG',27);
+  el('rect',{x:124,y:2285,width:922,height:66,rx:14,fill:'none',stroke:'#555','stroke-width':3});
+  [['ODOMETER',276,'odo','0.0'],['TRIP',584,'trip','0.0'],['UP-TIME',892,'up','00:00:00']].forEach(([l,x,k,i])=>{text(x,2258,l,27);val(k,x,2319,40,i).setAttribute('font-family','monospace')});
+}
+let odo=0,trip=0,mode='off',watch=null,last=null,started=0,speed=0,fix=0,timer;
+try{odo=+localStorage.getItem('g3odo')||0}catch(e){}
+function show(k,v){D[k].set(v.v);D[k+'T'].textContent=v.t??Math.round(v.v)}
+function render(s,real){
+  for(const k of ['cur','pow','dut','esc','mot','con'])show(k,{v:s[k]||0,t:k==='pow'?Math.round((s.pow||0)*1000):undefined});
+  show('spd',{v:s.spd||0});D.bat.set(s.bat||0);D.batT.textContent=Math.round(s.bat||0)+'%';
+  D.rng.textContent=real?(s.range!=null?Math.round(s.range):'∞'):s.bat?Math.round(s.bat*.4):'∞';D.avgT.textContent=Math.round(s.avg||0);
+  D.odo.textContent=odo.toFixed(1);D.trip.textContent=trip.toFixed(1);
+  const t=started?Math.floor((Date.now()-started)/1000):0;
+  D.up.textContent=[t/3600,t/60%60,t%60].map(n=>String(Math.floor(n)).padStart(2,'0')).join(':');
+}
+function tick(){
+  if(mode==='demo'){const t=(Date.now()-started)/1000,w=Math.sin(t/3);
+    render({spd:22+18*w,cur:14+20*Math.cos(t/3),pow:.7+1.1*Math.cos(t/3),dut:45+38*w,bat:78,esc:34+2*w,mot:41+3*w,con:14+5*w,avg:15})}
+  else{if(Date.now()-fix>4000)speed=0;render({spd:speed})}
+}
+// ---- VESC über BLE (Nordic UART) ----
+const NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e', NUS_RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e', NUS_TX='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+let dev=null,rx=null,buf=[],poll=null,got=0,ble=null;
+function crc16(d){let c=0;for(const b of d){c^=b<<8;for(let i=0;i<8;i++)c=(c&0x8000?(c<<1)^0x1021:c<<1)&0xffff}return c}
+function frame(p){const c=crc16(p);return new Uint8Array([2,p.length,...p,c>>8,c&255,3])}
+function feed(bytes){
+  buf.push(...bytes);
+  while(buf.length){
+    const h=buf[0];if(h!==2&&h!==3){buf.shift();continue}
+    if(buf.length<h)return;
+    const len=h===2?buf[1]:buf[1]<<8|buf[2], total=h+len+3;
+    if(!len||len>1024){buf.shift();continue}
+    if(buf.length<total)return;
+    const p=buf.slice(h,h+len);
+    if(buf[total-1]===3&&crc16(p)===(buf[h+len]<<8|buf[h+len+1])){buf.splice(0,total);packet(p)}else buf.shift();
+  }
+}
+// COMM_GET_VALUES_SETUP (47)
+function packet(p){
+  if(p[0]!==47||p.length<60)return;
+  const v=new DataView(new Uint8Array(p).buffer);let i=1;
+  const i16=s=>{const x=v.getInt16(i)/s;i+=2;return x}, i32=s=>{const x=v.getInt32(i)/s;i+=4;return x};
+  const o={};
+  o.esc=i16(10);o.mot=i16(10);o.cur=i32(100);o.curIn=i32(100);o.duty=i16(1000);i32(1);
+  o.speed=i32(1000);o.volt=i16(10);o.level=i16(1000);i32(1);i32(1);o.wh=i32(1e4);o.whc=i32(1e4);
+  i32(1);o.distAbs=i32(1000);i32(1);o.fault=v.getUint8(i);i+=3;
+  if(p.length>=i+4)o.whLeft=i32(1000);
+  if(p.length>=i+4){o.odo=v.getUint32(i)/1000;i+=4}
+  got=Date.now();ble=o;
+}
+function showBle(){
+  if(!ble||Date.now()-got>2000){render({});$('status').textContent=ble?'Keine Daten mehr …':'Verbunden, warte auf VESC …';
+    if(!ble&&Date.now()-started>5000)$('status').textContent='Keine VESC-Antwort. Ist es ein VESC?';return}
+  const o=ble,kmh=Math.abs(o.speed)*3.6,power=o.volt*o.curIn,km=o.distAbs/1000,used=o.wh-o.whc;
+  const avg=km>0.05?used/km:0;
+  trip=km;if(o.odo!=null)odo=o.odo;
+  render({spd:kmh,cur:o.cur,pow:power/1000,dut:o.duty*100,bat:o.level*100,esc:o.esc,mot:o.mot,con:kmh>2?power/kmh:0,avg,
+    range:avg>0&&o.whLeft!=null?o.whLeft/avg:null},true);
+  $('status').textContent=`${dev.name||'VESC'} · ${o.volt.toFixed(1)} V`;
+  $('fault').hidden=!o.fault;$('fault').textContent='VESC Fehlercode '+o.fault;
+}
+async function connect(){
+  if(!navigator.bluetooth){stop();tab('rt');$('status').textContent='Kein Web Bluetooth. iPhone: in Bluefy öffnen';return}
+  stop();tab('rt');
+  try{
+    $('status').textContent='Gerät auswählen …';
+    const d=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[NUS]});
+    $('status').textContent='Verbinde …';
+    const srv=await(await d.gatt.connect()).getPrimaryService(NUS);
+    rx=await srv.getCharacteristic(NUS_RX);
+    const tx=await srv.getCharacteristic(NUS_TX);
+    tx.oncharacteristicvaluechanged=e=>{const x=e.target.value;feed(new Uint8Array(x.buffer,x.byteOffset,x.byteLength))};
+    await tx.startNotifications();
+    dev=d;mode='ble';buf=[];ble=null;started=Date.now();
+    d.ongattserverdisconnected=()=>{if(dev===d){stop();$('status').textContent='Verbindung getrennt'}};
+    const req=frame([47]);let busy=false;
+    poll=setInterval(async()=>{if(busy)return;busy=true;try{await rx.writeValue(req)}catch(e){}busy=false},200);
+    timer=setInterval(showBle,200);
+    navigator.wakeLock?.request('screen').catch(()=>{});
+  }catch(e){stop();$('status').textContent=e.name==='NotFoundError'?'Kein Gerät ausgewählt':'Verbindung fehlgeschlagen'}
+}
+function stop(){mode='off';clearInterval(timer);clearInterval(poll);$('fault').hidden=true;if(dev){const d=dev;dev=null;d.gatt.disconnect()}trip=0;try{odo=+localStorage.getItem('g3odo')||0}catch(e){}if(watch!=null)navigator.geolocation.clearWatch(watch);watch=last=null;speed=0;started=0;$('status').textContent='Not connected';render({})}
+function run(m){stop();mode=m;started=Date.now();timer=setInterval(tick,200);tab('rt')}
+function km(a,b){const r=Math.PI/180,x=(b.longitude-a.longitude)*r*Math.cos((a.latitude+b.latitude)/2*r),y=(b.latitude-a.latitude)*r;return Math.hypot(x,y)*6371}
+function gps(){
+  run('gps');$('status').textContent='Suche GPS …';
+  const fail=()=>{stop();$('status').textContent='GPS hier nicht verfügbar (eigene https-Adresse + Standort erlauben)'};
+  if(!navigator.geolocation)return fail();
+  watch=navigator.geolocation.watchPosition(p=>{
+    const c=p.coords;if(c.accuracy>30){$('status').textContent='GPS zu ungenau';return}
+    let v=c.speed;
+    if(last){const d=km(last.coords,c),h=(p.timestamp-last.timestamp)/36e5;if(v==null&&h>0)v=d/h/3.6;
+      if(v>1){trip+=d;odo+=d;try{localStorage.setItem('g3odo',odo)}catch(e){}}}
+    last=p;fix=Date.now();speed=v>0.5?v*3.6:0;$('status').textContent='GPS verbunden';
+  },fail,{enableHighAccuracy:true,maximumAge:0});
+  navigator.wakeLock?.request('screen').catch(()=>{});
+}
+function tab(t){$('start').hidden=t!=='start';$('prof').hidden=t!=='prof';document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t))}
+function demo(){if(mode==='demo')return stop();run('demo');$('status').textContent='DEMO – Werte simuliert'}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.t));
+document.querySelectorAll('[data-max]').forEach(b=>b.onclick=()=>{speedMax=+b.dataset.max;build();render({});tab('rt')});
+$('bBle').onclick=connect;$('bGps').onclick=gps;$('bDemo').onclick=demo;$('bStop').onclick=()=>{stop();tab('rt')};
+$('bReset').onclick=()=>{trip=0;render({});tab('rt')};$('gear').onclick=()=>tab('start');
+$('full').onclick=()=>document.documentElement.requestFullscreen?.().catch(()=>{});
+build();render({});
+</script>
+</body>
+</html>
